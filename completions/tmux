@@ -7,8 +7,8 @@
 # of the installed tmux is covered without hardcoding them. This is the approach
 # of bash-completion's tmux completion
 # (https://github.com/scop/bash-completion, GPL-2.0-or-later OR ISC).
-# On top of that, this file completes window and pane targets, clients and
-# -L socket names.
+# On top of that, this file completes window and pane targets, clients, paste
+# buffers and -L socket names.
 #
 # Originally based on bash-it's tmux completion
 # (https://github.com/Bash-it/bash-it/blob/master/completion/available/tmux.completion.bash).
@@ -77,6 +77,8 @@ _tmux_value() {
             _tmux_target pane ;;
         target-client)
             _tmux_add "$(_tmux_run list-clients -F '#{client_name}')" ;;
+        buffer-name)
+            _tmux_add "$(_tmux_run list-buffers -F '#{buffer_name}')" ;;
         socket-name)
             _tmux_socket '%P\n' ;;
         socket-path)
