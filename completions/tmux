@@ -1,196 +1,282 @@
 #!/usr/bin/env bash
 
-# Copy of https://github.com/Bash-it/bash-it/blob/master/completion/available/tmux.completion.bash
-# and https://github.com/przepompownia/bash-it/blob/master/completion/available/tmux.completion.bash
-# slightly refactored
+# tmux bash completion
+#
+# Commands, their options and the type of each argument are read from tmux's
+# own usage text (`tmux -h`, `tmux list-commands`), so every command and option
+# of the installed tmux is covered without hardcoding them. This is the approach
+# of bash-completion's tmux completion
+# (https://github.com/scop/bash-completion, GPL-2.0-or-later OR ISC).
+# On top of that, this file completes window targets, clients and -L socket
+# names.
+#
+# Originally based on bash-it's tmux completion
+# (https://github.com/Bash-it/bash-it/blob/master/completion/available/tmux.completion.bash).
+#
+# Works with bash-completion 2.x, old and new API. Without bash-completion it
+# still works, except that targets containing ":" are not completed.
 
-# tmux completion
-# See: http://www.debian-administration.org/articles/317 for how to write more.
-# Usage: Put "source bash_completion_tmux.sh" into your .bashrc
-# Based upon the example at http://paste-it.appspot.com/Pj4mLycDE
-
-function _tmux_complete_client() {
-    local IFS=$'\n'
-    local cur="${1}" && shift
-    COMPREPLY=( ${COMPREPLY[@]:-} $(compgen -W "$(tmux "$@" list-clients -F '#{client_tty}' 2> /dev/null)" -- "${cur}") )
-    options=""
-    return 0
+# Run tmux against the server chosen on the command line (-L, -S, -f).
+_tmux_run() {
+    LC_ALL=C tmux "${_tmux_server_args[@]}" "$@" 2>/dev/null
 }
 
-function _tmux_complete_session() {
-    local IFS=$'\n'
-    local cur="${1}" && shift
-    COMPREPLY=( ${COMPREPLY[@]:-} $(compgen -W "$(tmux "$@" list-sessions -F '#{session_name}' 2> /dev/null)" -- "${cur}") )
-    options=""
-    return 0
+# Add each line of $1 that starts with the current word to COMPREPLY.
+_tmux_add() {
+    local line
+    while IFS= read -r line; do
+        [[ $line && $line == "$cur"* ]] && COMPREPLY+=("$line")
+    done <<<"$1"
 }
 
-function _tmux_complete_window() {
-    local IFS=$'\n'
-    local cur="${1}" && shift
-    local session_name="$(echo "${cur}" | sed 's/\\//g' | cut -d ':' -f 1)"
-    local sessions
+# Complete file names, or directory names with -d.
+_tmux_filedir() {
+    if declare -F _filedir >/dev/null; then
+        _filedir "$@"
+    else
+        local IFS=$'\n'
+        COMPREPLY+=($(compgen "${1:--f}" -- "$cur"))
+        compopt -o filenames 2>/dev/null
+    fi
+}
 
-    sessions="$(tmux "$@" list-sessions -F '#{session_name}:' 2> /dev/null)"
-    if [[ -n "${session_name}" ]]; then
-        sessions+=$'\n'"$(tmux "$@" list-windows -t "${session_name}" -F '#{session_name}:#{window_index}' 2> /dev/null)"
+# Complete a target of the given kind: session ("work") or window ("work:1").
+# Windows are offered once a session and ":" are typed.
+_tmux_target() {
+    local kind=$1
+    if [[ $kind == session ]]; then
+        _tmux_add "$(_tmux_run list-sessions -F '#{session_name}')"
+    elif [[ $cur != *:* ]]; then
+        _tmux_add "$(_tmux_run list-sessions -F '#{session_name}:')"
+    else
+        _tmux_add "$(_tmux_run list-windows -t "${cur%%:*}" \
+            -F '#{session_name}:#{window_index}')"
+    fi
+}
+
+# Complete a socket name (-L) or socket path (-S) of the current user.
+_tmux_socket() {
+    local dir="${TMUX_TMPDIR:-/tmp}/tmux-$UID" fmt=$1
+    _tmux_add "$(find "$dir" -mindepth 1 -maxdepth 1 -type s -printf "$fmt" 2>/dev/null)"
+}
+
+# Complete a value of the given type, as named in tmux's usage text.
+_tmux_value() {
+    case $1 in
+        command)
+            _tmux_add "$(_tmux_run list-commands -F '#{command_list_name}')" ;;
+        target-session | src-session | dst-session)
+            _tmux_target session ;;
+        target-window | src-window | dst-window | target-pane | src-pane | dst-pane)
+            _tmux_target window ;;
+        target-client)
+            _tmux_add "$(_tmux_run list-clients -F '#{client_name}')" ;;
+        socket-name)
+            _tmux_socket '%P\n' ;;
+        socket-path)
+            _tmux_socket '%p\n' ;;
+        directory | *-directory)
+            _tmux_filedir -d ;;
+        file | *-file | path | *-path)
+            _tmux_filedir ;;
+    esac
+}
+
+# Parse a usage string such as "[-dE] [-t target-session] key [command]".
+# Sets the caller's `options` (option -> value type, "" for plain flags) and
+# `args` (positional argument types, brackets included).
+_tmux_parse_usage() {
+    options=() args=()
+    local usage=$1 w i j
+    local -a words
+    read -d '' -ra words <<<"$usage"
+    for ((i = 0; i < ${#words[@]}; i++)); do
+        w=${words[i]}
+        case $w in
+            "[-"*"]")
+                # Flags without a value: [-abc] or [-a|-b|-c].
+                for ((j = 2; j < ${#w} - 1; j++)); do
+                    [[ ${w:j:1} == [-\|] ]] || options["-${w:j:1}"]=""
+                done ;;
+            "[-"*)
+                # One option with a value: [-t target-pane].
+                [[ ${words[i + 1]-} == *"]" ]] || break
+                options["${w#"["}"]=${words[i + 1]%"]"}
+                ((i++)) ;;
+            -*)
+                break ;;
+            *)
+                args=("${words[@]:i}")
+                break ;;
+        esac
+    done
+}
+
+# Walk the words of a command typed so far ($1 is the command itself), using
+# the caller's `options`. Sets the caller's
+#   value_type  type of the option whose value is being typed, or ""
+#   pos         index of the first positional argument, or -1 if none yet
+_tmux_walk() {
+    local -a w=("$@")
+    local i j t
+    value_type="" pos=-1
+    for ((i = 1; i < ${#w[@]}; i++)); do
+        if [[ $value_type ]]; then
+            value_type="" # this word is the value of the previous option
+        elif [[ ${w[i]} == -- ]]; then
+            pos=$((i + 1))
+            return
+        elif [[ ${w[i]} == -?* ]]; then
+            # One or more flags; the last may take a value, either the rest of
+            # this word (-tfoo) or the next word (-t foo).
+            for ((j = 1; j < ${#w[i]}; j++)); do
+                t=${options["-${w[i]:j:1}"]-}
+                if [[ $t ]]; then
+                    ((j + 1 < ${#w[i]})) || value_type=$t
+                    break
+                fi
+            done
+        else
+            pos=$i
+            return
+        fi
+    done
+}
+
+# Complete the arguments of one tmux command. $1 is the command name (or alias
+# or unique prefix), followed by its arguments typed before the current word.
+_tmux_subcommand() {
+    local -a w=("$@")
+    local name alias usage="" found="" matches=0 line
+    # One line per command: "name alias usage", with "-" for no alias.
+    # (tmux escapes control characters in output, so they can't be separators.)
+    while read -r name alias line; do
+        if [[ ${w[0]} == "$name" || ($alias != - && ${w[0]} == "$alias") ]]; then
+            found=$name usage=$line matches=1
+            break
+        elif [[ $name == "${w[0]}"* ]]; then
+            ((matches++))
+            found=$name usage=$line
+        fi
+    done <<<"$(_tmux_run list-commands -F \
+        '#{command_list_name} #{?command_list_alias,#{command_list_alias},-} #{command_list_usage}')"
+    # tmux accepts a unique prefix of a command name; an ambiguous one is an error.
+    ((matches == 1)) || return
+
+    local -A options
+    local -a args
+    _tmux_parse_usage "$usage"
+
+    local value_type pos
+    _tmux_walk "${w[@]}"
+    if [[ $value_type ]]; then
+        _tmux_value "$value_type"
+        return
+    elif ((pos < 0)) && [[ $cur == -* ]]; then
+        _tmux_add "$(printf '%s\n' "${!options[@]}" | sort)"
+        return
+    elif ((pos < 0)); then
+        pos=${#w[@]} # the current word is the first positional argument
     fi
 
-    cur="$(echo "${cur}" | sed -e 's/:/\\\\:/')"
-    sessions="$(echo "${sessions}" | sed -e 's/:/\\\\:/')"
-    COMPREPLY=( ${COMPREPLY[@]:-} $(compgen -W "${sessions}" -- "${cur}") )
-    options=""
-    return 0
+    # display-menu repeats a group of arguments, which this can't follow.
+    [[ $found == display-menu ]] && return
+
+    local ai k=$pos type prev_type="" n=${#args[@]}
+    for ((ai = 0; ai < n; ai++, k++)); do
+        type=${args[ai]//[][]/}
+        if [[ $type == ... ]]; then
+            # The previous argument repeats.
+            ((ai > 0 && ai == n - 1)) && _tmux_value "$prev_type"
+            return
+        elif [[ $type == argument || $type == arguments ]]; then
+            # A nested command and its arguments: "command [argument ...]"
+            # (tmux 3.6+) or "command [arguments]" (older).
+            local nested=""
+            [[ $type == arguments ]] && ((ai == n - 1)) && nested=1
+            [[ $type == argument ]] && ((ai == n - 2)) && nested=1
+            [[ $nested && $prev_type == command ]] && _tmux_subcommand "${w[@]:k-1}"
+            return
+        elif ((k == ${#w[@]})); then
+            _tmux_value "$type"
+            return
+        fi
+        prev_type=$type
+    done
 }
 
-function _tmux_complete_socket_name() {
-    local IFS=$'\n'
-    local cur="${1}" && shift
-    COMPREPLY=( ${COMPREPLY[@]:-} $(compgen -W "$(find "${TMUX_TMPDIR:-/tmp}/tmux-$UID" -type s -printf '%P\n')" -- "${cur}") )
-    options=""
-    return 0
-}
-function _tmux_complete_socket_path() {
-    local IFS=$'\n'
-    local cur="${1}" && shift
-    COMPREPLY=( ${COMPREPLY[@]:-} $(compgen -W "$(find "${TMUX_TMPDIR:-/tmp}/tmux-$UID" -type s -printf '%p\n')" -- "${cur}") )
-    options=""
-    return 0
-}
-
-__tmux_init_completion()
-{
-    COMPREPLY=()
-    _get_comp_words_by_ref cur prev words cword
+# Is $1 a command separator? tmux ends a command at an argument ending in an
+# unescaped ";", typed on the shell command line as \; or ';' or ";".
+_tmux_is_separator() {
+    case $1 in
+        \\\; | "';'" | '";"' | *[!\\]\\\;) return 0 ;;
+    esac
+    return 1
 }
 
 _tmux() {
-    local cur prev words cword;
-    if declare -F _init_completion >/dev/null 2>&1; then
-        _init_completion
+    local cur prev words cword
+    if declare -F _init_completion >/dev/null; then
+        _init_completion -n : || return
     else
-        __tmux_init_completion
+        words=("${COMP_WORDS[@]}") cword=$COMP_CWORD
+        cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD - 1]}
     fi
+    COMPREPLY=()
 
-    local index=1
-    # Check tmux options that will change completion for:
-    # - available sessions
-    # - available windows
-    # - ...
-    local argv=( "${words[@]:1}" )
-    local OPTIND OPTARG OPTERR=0 flag tmux_args=()
-    while getopts "L:S:f:" flag "${argv[@]}"; do
-        case "$flag" in
-            L) tmux_args+=(-L "$OPTARG") ;;
-            S) tmux_args+=(-S "$OPTARG") ;;
-            f) tmux_args+=(-f "$OPTARG") ;;
-            *) ;;
+    # tmux's own options. tmux 3.5 and older print usage as an error for -h.
+    local usage
+    usage=$(LC_ALL=C tmux -h 2>&1)
+    if [[ $usage == *"usage: tmux "* ]]; then
+        usage=${usage#*usage: tmux }
+    else
+        usage='[-2CDlNuVv] [-c shell-command] [-f file] [-L socket-name] [-S socket-path] [-T features]'
+    fi
+    local -A options
+    local -a args
+    _tmux_parse_usage "$usage"
+
+    local value_type pos
+    _tmux_walk "${words[@]:0:cword}"
+
+    # Remember -L, -S and -f so sessions etc. come from the right server.
+    local -a _tmux_server_args=()
+    local i end=$((pos < 0 ? cword : pos))
+    for ((i = 1; i < end; i++)); do
+        case ${words[i]} in
+            -[LSf]) _tmux_server_args+=("${words[i]}" "${words[i + 1]-}"); ((i += 1)) ;;
+            -[LSf]?*) _tmux_server_args+=("${words[i]:0:2}" "${words[i]:2}") ;;
         esac
     done
-    # Completed -- have a space after
-    if [[ ${#words[@]} -gt $OPTIND ]]; then
-        local tmux_argc=${#tmux_args[@]}
-        (( index+=tmux_argc ))
-        (( cword-=tmux_argc ))
-    fi
 
-    if [[ $cword -eq 1 ]]; then
-        COMPREPLY=($( compgen -W "$(tmux start\; list-commands | cut -d' ' -f1)" -- "$cur" ));
-        return 0
-    elif [[ ${#words[@]} -le $OPTIND ]]; then
-        case "$prev" in
-            -L) _tmux_complete_socket_name "${cur}" ;;
-            -S) _tmux_complete_socket_path "${cur}" ;;
-            -f) _filedir ;;
-        esac
+    if [[ $value_type ]]; then
+        _tmux_value "$value_type"
+    elif ((pos < 0)) && [[ $cur == -* ]]; then
+        _tmux_add "$(printf '%s\n' "${!options[@]}" | sort)"
     else
-        case ${words[index]} in
-            attach-session|attach)
-            case "$prev" in
-                -t) _tmux_complete_session "${cur}" "${tmux_args[@]}" ;;
-                -c) _filedir -d ;;
-                *) options="-t -d" ;;
-            esac ;;
-            detach-client|detach)
-            case "$prev" in
-                -t) _tmux_complete_client "${cur}" "${tmux_args[@]}" ;;
-                *) options="-t" ;;
-            esac ;;
-            lock-client|lockc)
-            case "$prev" in
-                -t) _tmux_complete_client "${cur}" "${tmux_args[@]}" ;;
-                *) options="-t" ;;
-            esac ;;
-            lock-session|locks)
-            case "$prev" in
-                -t) _tmux_complete_session "${cur}" "${tmux_args[@]}" ;;
-                *) options="-t -d" ;;
-            esac ;;
-            new-session|new)
-            case "$prev" in
-                -t) _tmux_complete_session "${cur}" "${tmux_args[@]}" ;;
-                -c) _filedir -d ;;
-                -[n|d|s]) options="-d -n -s -t --" ;;
-                *)
-                if [[ ${COMP_WORDS[option_index]} == -- ]]; then
-                    _command_offset ${option_index}
-                else
-                    options="-d -n -s -t --"
-                fi
-                ;;
-            esac
-            ;;
-            refresh-client|refresh)
-            case "$prev" in
-                -t) _tmux_complete_client "${cur}" "${tmux_args[@]}" ;;
-                *) options="-t" ;;
-            esac ;;
-            rename-session|rename)
-            case "$prev" in
-                -t) _tmux_complete_session "${cur}" "${tmux_args[@]}" ;;
-                *) options="-t" ;;
-            esac ;;
-            has-session|has|kill-session)
-            case "$prev" in
-                -t) _tmux_complete_session "${cur}" "${tmux_args[@]}" ;;
-                *) options="-t" ;;
-            esac ;;
-            source-file|source)
-                _filedir ;;
-            suspend-client|suspendc)
-            case "$prev" in
-                -t) _tmux_complete_client "${cur}" "${tmux_args[@]}" ;;
-                *) options="-t" ;;
-            esac ;;
-            switch-client|switchc)
-            case "$prev" in
-                -c) _tmux_complete_client "${cur}" "${tmux_args[@]}" ;;
-                -t) _tmux_complete_session "${cur}" "${tmux_args[@]}" ;;
-                *) options="-l -n -p -c -t" ;;
-            esac ;;
-
-            send-keys|send)
-            case "$prev" in
-                -t) _tmux_complete_window "${cur}" "${tmux_args[@]}" ;;
-                *) options="-t" ;;
-            esac ;;
-
-            *)
-            case "$prev" in
-                -t|-s) ;;
-                -c) _filedir -d ;;
-                *) compopt -o default ;;
-            esac ;;
-        esac # case ${cmd}
-    fi # command specified
-
-    if [[ -n "${options}" ]]; then
-        COMPREPLY=( ${COMPREPLY[@]:-} $(compgen -W "${options}" -- "${cur}") )
+        ((pos < 0)) && pos=$cword
+        # Commands can be chained: tmux new \; split-window -h
+        local start=$pos
+        for ((i = pos; i < cword; i++)); do
+            _tmux_is_separator "${words[i]}" && start=$((i + 1))
+        done
+        if ((cword == start)); then
+            _tmux_value command
+        else
+            _tmux_subcommand "${words[@]:start:cword-start}"
+        fi
     fi
 
+    # "work:" is unfinished: no space after it.
+    [[ ${#COMPREPLY[@]} -eq 1 && ${COMPREPLY[0]} == *: ]] && compopt -o nospace 2>/dev/null
+    # Readline replaces only the text after the last ":" in the word.
+    if declare -F __ltrim_colon_completions >/dev/null; then
+        __ltrim_colon_completions "$cur"
+    elif declare -F _comp_ltrim_colon_completions >/dev/null; then
+        _comp_ltrim_colon_completions "$cur"
+    fi
     return 0
 }
-# http://linux.die.net/man/1/bash
 complete -F _tmux tmux
 
 # END tmux completion
