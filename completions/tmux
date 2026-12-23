@@ -7,8 +7,8 @@
 # of the installed tmux is covered without hardcoding them. This is the approach
 # of bash-completion's tmux completion
 # (https://github.com/scop/bash-completion, GPL-2.0-or-later OR ISC).
-# On top of that, this file completes window targets, clients and -L socket
-# names.
+# On top of that, this file completes window and pane targets, clients and
+# -L socket names.
 #
 # Originally based on bash-it's tmux completion
 # (https://github.com/Bash-it/bash-it/blob/master/completion/available/tmux.completion.bash).
@@ -40,14 +40,18 @@ _tmux_filedir() {
     fi
 }
 
-# Complete a target of the given kind: session ("work") or window ("work:1").
-# Windows are offered once a session and ":" are typed.
+# Complete a target of the given kind: session ("work"), window ("work:1") or
+# pane ("work:1.0"). Windows are offered once a session and ":" are typed,
+# panes once a window and "." are typed.
 _tmux_target() {
     local kind=$1
     if [[ $kind == session ]]; then
         _tmux_add "$(_tmux_run list-sessions -F '#{session_name}')"
     elif [[ $cur != *:* ]]; then
         _tmux_add "$(_tmux_run list-sessions -F '#{session_name}:')"
+    elif [[ $kind == pane && ${cur#*:} == *.* ]]; then
+        _tmux_add "$(_tmux_run list-panes -t "${cur%.*}" \
+            -F '#{session_name}:#{window_index}.#{pane_index}')"
     else
         _tmux_add "$(_tmux_run list-windows -t "${cur%%:*}" \
             -F '#{session_name}:#{window_index}')"
@@ -67,8 +71,10 @@ _tmux_value() {
             _tmux_add "$(_tmux_run list-commands -F '#{command_list_name}')" ;;
         target-session | src-session | dst-session)
             _tmux_target session ;;
-        target-window | src-window | dst-window | target-pane | src-pane | dst-pane)
+        target-window | src-window | dst-window)
             _tmux_target window ;;
+        target-pane | src-pane | dst-pane)
+            _tmux_target pane ;;
         target-client)
             _tmux_add "$(_tmux_run list-clients -F '#{client_name}')" ;;
         socket-name)
