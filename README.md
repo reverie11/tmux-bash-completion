@@ -60,5 +60,4 @@ $ source ~/.bashrc # load it for your current session
 
 ## TODO
 
-* use `list-sessions -F`
 * check all cases for `complete -o default`
