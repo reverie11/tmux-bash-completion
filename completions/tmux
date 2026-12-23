@@ -8,7 +8,7 @@
 # of bash-completion's tmux completion
 # (https://github.com/scop/bash-completion, GPL-2.0-or-later OR ISC).
 # On top of that, this file completes window and pane targets, clients, paste
-# buffers and -L socket names.
+# buffers, -L socket names and shell commands.
 #
 # Originally based on bash-it's tmux completion
 # (https://github.com/Bash-it/bash-it/blob/master/completion/available/tmux.completion.bash).
@@ -69,6 +69,9 @@ _tmux_value() {
     case $1 in
         command)
             _tmux_add "$(_tmux_run list-commands -F '#{command_list_name}')" ;;
+        shell-command)
+            # compgen -c lists a name once per alias, function, builtin and $PATH hit
+            _tmux_add "$(compgen -c -- "$cur" | sort -u)" ;;
         target-session | src-session | dst-session)
             _tmux_target session ;;
         target-window | src-window | dst-window)
