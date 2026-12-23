@@ -58,6 +58,3 @@ $ echo 'source ~/.bash.tmux-bash-completion' >> ~/.bashrc
 $ source ~/.bashrc # load it for your current session
 ```
 
-## TODO
-
-* check all cases for `complete -o default`

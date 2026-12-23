@@ -79,10 +79,11 @@ _tmux() {
     # - ...
     local argv=( "${words[@]:1}" )
     local OPTIND OPTARG OPTERR=0 flag tmux_args=()
-    while getopts "L:S:" flag "${argv[@]}"; do
+    while getopts "L:S:f:" flag "${argv[@]}"; do
         case "$flag" in
             L) tmux_args+=(-L "$OPTARG") ;;
             S) tmux_args+=(-S "$OPTARG") ;;
+            f) tmux_args+=(-f "$OPTARG") ;;
             *) ;;
         esac
     done
@@ -96,14 +97,18 @@ _tmux() {
     if [[ $cword -eq 1 ]]; then
         COMPREPLY=($( compgen -W "$(tmux start\; list-commands | cut -d' ' -f1)" -- "$cur" ));
         return 0
-    else
-        case ${words[index]} in
+    elif [[ ${#words[@]} -le $OPTIND ]]; then
+        case "$prev" in
             -L) _tmux_complete_socket_name "${cur}" ;;
             -S) _tmux_complete_socket_path "${cur}" ;;
-
+            -f) _filedir ;;
+        esac
+    else
+        case ${words[index]} in
             attach-session|attach)
             case "$prev" in
                 -t) _tmux_complete_session "${cur}" "${tmux_args[@]}" ;;
+                -c) _filedir -d ;;
                 *) options="-t -d" ;;
             esac ;;
             detach-client|detach)
@@ -124,6 +129,7 @@ _tmux() {
             new-session|new)
             case "$prev" in
                 -t) _tmux_complete_session "${cur}" "${tmux_args[@]}" ;;
+                -c) _filedir -d ;;
                 -[n|d|s]) options="-d -n -s -t --" ;;
                 *)
                 if [[ ${COMP_WORDS[option_index]} == -- ]]; then
@@ -167,6 +173,13 @@ _tmux() {
             case "$prev" in
                 -t) _tmux_complete_window "${cur}" "${tmux_args[@]}" ;;
                 *) options="-t" ;;
+            esac ;;
+
+            *)
+            case "$prev" in
+                -t|-s) ;;
+                -c) _filedir -d ;;
+                *) compopt -o default ;;
             esac ;;
         esac # case ${cmd}
     fi # command specified
