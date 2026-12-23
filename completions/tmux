@@ -87,7 +87,8 @@ _tmux_value() {
 # `args` (positional argument types, brackets included).
 _tmux_parse_usage() {
     options=() args=()
-    local usage=$1 w i j
+    # Some usage strings join two brackets without a space: "[-t x][-T y]".
+    local usage=${1//][/] [} w i j
     local -a words
     read -d '' -ra words <<<"$usage"
     for ((i = 0; i < ${#words[@]}; i++)); do
